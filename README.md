@@ -11,14 +11,14 @@ Please make sure to use latest version. (check in tags)
 ### Cocoapods
 
 ```ruby
-  pod 'OpenReplay', '~> 1.0.26'
+  pod 'OpenReplay', '~> 1.0.27'
 ```
 
 ### Swift Package Manager
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/openreplay/ios-tracker.git", from: "1.0.26"),
+    .package(url: "https://github.com/openreplay/ios-tracker.git", from: "1.0.27"),
 ]
 ```
 
@@ -129,3 +129,37 @@ Analytics.shared.addObservedView(view: inputEl, title: "Screen title", viewName:
 ```
 
 will send IOSScreenEnter and IOSScreenLeave when view appears/dissapears on/from screen
+
+### Product analytics
+
+`Openreplay.shared.analytics` has the same API as the web tracker's
+`tracker.analytics`: custom events with super properties, and user profiles.
+They are sent to `/v1/sdk/i` under the current session's token. Calls made
+before the session starts are queued until it is running.
+
+```swift
+let analytics = Openreplay.shared.analytics
+
+analytics.identify("user-42") // also sets the session's user ID
+analytics.people.set(["email": "ada@example.com", "plan": "pro"])
+analytics.people.setOnce(["signup_source": "ad"])
+analytics.people.increment("logins")
+
+// Added to every event and kept across app launches.
+analytics.events.register(["app_flavor": "beta"])
+analytics.track("purchase", properties: ["sku": "x1", "price": 9.5])
+
+analytics.reset() // on logout
+```
+
+`reset()` ends the running session, because the backend attributes events to
+the session's user: what was recorded until then goes out with it, and the
+rest of the run is recorded as a new, anonymous session with a new device id.
+Profiles are deleted from the dashboard; the SDK cannot delete them.
+
+`email`, `name`, `first_name`, `last_name`, `phone` and `avatar` fill the
+profile's fields; other keys become custom properties. Profile changes need an
+identified user, so call `identify()` or `setUserID()` first. `setUserID()`
+replaces `/` with `_`, as the web tracker does, so the session and the profile
+share one id. `event()` stays a replay event; use `track()` for product
+analytics.

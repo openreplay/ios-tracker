@@ -5,6 +5,7 @@ let START_URL = "/v1/mobile/start"
 let INGEST_URL = "/v1/mobile/i"
 let LATE_URL = "/v1/mobile/late"
 let IMAGES_URL = "/v1/mobile/images"
+let ANALYTICS_URL = "/v1/sdk/i"
 
 class NetworkManager: NSObject {
     static let shared = NetworkManager()
@@ -183,6 +184,30 @@ class NetworkManager: NSObject {
             completion(true, false)
         } onError: { _, statusCode in
             completion(false, self.isRetryable(statusCode: statusCode))
+        }
+    }
+
+    /// Sends a product analytics batch (JSON). Reports the HTTP status, or nil
+    /// when there is no session yet or no response, so the batch is kept.
+    func sendAnalytics(body: Data, completion: @escaping (Int?) -> Void) {
+        guard !writeToFile, Openreplay.shared.uploadsAllowed, let token = token,
+              var request = createRequest(method: "POST", path: ANALYTICS_URL) else {
+            completion(nil)
+            return
+        }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let compressed = try? GzipArchive.archive(data: body) {
+            request.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
+            request.httpBody = compressed
+        } else {
+            request.httpBody = body
+        }
+        // A 401 restarts the session in callAPI; the batch goes out under the new token.
+        callAPI(request: request) { _ in
+            completion(200)
+        } onError: { _, statusCode in
+            completion(statusCode)
         }
     }
 
