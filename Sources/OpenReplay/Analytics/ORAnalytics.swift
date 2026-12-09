@@ -22,6 +22,12 @@ func safeUserID(_ id: String) -> String {
     let batcher: ORAnalyticsBatcher
     private var backgroundObserver: NSObjectProtocol?
 
+    /// Called on the caller's thread when `reset()` is called, before anything
+    /// else can set a user ID.
+    var willReset: (() -> Void)?
+    /// Called on `queue`: whether `reset()` ends the running session.
+    /// `analyticsReady` is false when nothing is being sent (stopped, or a cold start).
+    var shouldSwitchSession: ((_ analyticsReady: Bool) -> Bool)?
     /// The tracker's part of `reset()`: moving recording to a new session.
     /// Called on `queue` once what was queued before the reset has been sent.
     var onReset: (() -> Void)?
@@ -73,12 +79,15 @@ func safeUserID(_ id: String) -> String {
     /// session is ended: what was queued so far goes out with it, and the rest
     /// of the run is recorded as a new, anonymous session.
     @objc public func reset() {
+        willReset?()
         queue.async {
             self.people.resetOnQueue(hard: true)
             self.events.resetOnQueue()
             // Not recording (stopped, or a cold start): there is no session of
             // this user to end, and the queue waits for the next one.
-            guard let onReset = self.onReset, self.batcher.running, !self.batcher.holding else {
+            // Asked every time: the tracker counts the resets it is waiting on.
+            let switching = self.shouldSwitchSession?(self.batcher.running && !self.batcher.holding) ?? false
+            guard switching, let onReset = self.onReset else {
                 self.batcher.flush()
                 return
             }

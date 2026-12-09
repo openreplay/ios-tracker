@@ -340,6 +340,7 @@ final class ORAnalyticsKitTests: XCTestCase {
     func testResetCutsTheQueueAndHoldsTheRestForTheNextSession() {
         let switched = expectation(description: "onReset")
         analytics.onReset = { switched.fulfill() }
+        analytics.shouldSwitchSession = { $0 }
         analytics.trackerStarted(holding: false)
         analytics.identify("alice")
         analytics.track("before")
@@ -354,8 +355,33 @@ final class ORAnalyticsKitTests: XCTestCase {
         XCTAssertEqual(ingest.eventNames(), [["before"], ["after"]])
     }
 
+    func testResetMarksTheLogoutBeforeAnUserIDCanBeSet() {
+        let lock = NSLock()
+        var calls: [String] = []
+        func log(_ call: String) {
+            lock.lock()
+            calls.append(call)
+            lock.unlock()
+        }
+        analytics.willReset = { log("willReset") }
+        analytics.shouldSwitchSession = { ready in
+            log("decide \(ready)")
+            return false
+        }
+        analytics.sendUserID = { log("user \($0)") }
+        analytics.trackerStarted(holding: false)
+        analytics.reset()
+        lock.lock()
+        XCTAssertEqual(calls.first, "willReset", "reset() marks the logout before it returns")
+        lock.unlock()
+        analytics.identify("bob")
+        analytics.queue.sync {}
+        XCTAssertEqual(calls, ["willReset", "decide true", "user bob"])
+    }
+
     func testResetDuringAColdStartDoesNotEndTheSession() {
         analytics.onReset = { XCTFail("a cold session is not ended") }
+        analytics.shouldSwitchSession = { $0 }
         analytics.hold()
         analytics.trackerStarted(holding: true)
         analytics.track("a")
