@@ -357,7 +357,10 @@ func jsonSafe(_ value: Any) -> Any {
     case let list as [Any]:
         return list.map(jsonSafe)
     case let date as Date:
-        return ISO8601DateFormatter().string(from: date)
+        // Same form as the web SDK's JSON.stringify(new Date())
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
     default:
         let mirror = Mirror(reflecting: value)
         if mirror.displayStyle == .optional {

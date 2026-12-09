@@ -81,10 +81,13 @@ final class ORAnalyticsBatcher {
         running = false
         runId += 1
         let id = runId
-        guard !inFlight, !holding, !pending.isEmpty else { return }
-        inFlight = true
-        sendLoop(pending, canSend: { [weak self] in self.map { $0.runId == id && !$0.holding } ?? false }) { [weak self] in
-            self?.endFlight()
+        // A send in flight ends after its current batch; the rest goes out after it.
+        whenIdle { [weak self] in
+            guard let self = self, self.runId == id, !self.holding, !self.pending.isEmpty else { return }
+            self.inFlight = true
+            self.sendLoop(self.pending, canSend: { [weak self] in self.map { $0.runId == id && !$0.holding } ?? false }) { [weak self] in
+                self?.endFlight()
+            }
         }
     }
 

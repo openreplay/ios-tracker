@@ -9,6 +9,9 @@ private final class FakeIngest {
     var statuses: [Int?] = []
     /// Answers 413 to bodies over this size.
     var limit: Int?
+    /// Holds the next send's completion in `deferred` instead of answering.
+    var deferNext = false
+    var deferred: ((Int?) -> Void)?
 
     lazy var send: ORAnalyticsSend = { [unowned self] body, completion in
         if let limit = self.limit, body.count > limit {
@@ -19,6 +22,11 @@ private final class FakeIngest {
         self.bodySizes.append(body.count)
         let json = try! JSONSerialization.jsonObject(with: body) as! [String: Any]
         self.sent.append(json["data"] as! [String: Any])
+        if self.deferNext {
+            self.deferNext = false
+            self.deferred = completion
+            return
+        }
         completion(status)
     }
 
@@ -177,6 +185,18 @@ final class ORAnalyticsBatcherTests: XCTestCase {
         XCTAssertEqual(ingest.eventNames(), [["a"]])
     }
 
+    func testStopSendsWhatIsQueuedEvenWithASendInFlight() {
+        add("a")
+        ingest.deferNext = true
+        queue.sync { batcher.flush() }
+        add("b")
+        queue.sync { batcher.stop() }
+        ingest.deferred?(200)
+        queue.sync {}
+        queue.sync {}
+        XCTAssertEqual(ingest.eventNames(), [["a"], ["b"]])
+    }
+
     func testSplitsTheQueueByBodySizeKeepingOrder() {
         makeBatcher(maxBodyBytes: 200)
         let names = (0..<60).map { "e\($0)" }
@@ -257,7 +277,7 @@ final class ORAnalyticsKitTests: XCTestCase {
         XCTAssertEqual(event["payload"] as? NSDictionary, [
             "plan": "team",
             "amount": 10,
-            "at": "2026-01-01T00:00:00Z",
+            "at": "2026-01-01T00:00:00.000Z",
             "nan": "nan",
             "missing": NSNull(),
         ])

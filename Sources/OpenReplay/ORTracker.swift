@@ -183,7 +183,8 @@ open class Openreplay: NSObject {
                 ScreenshotManager.shared.start(startTs: self.sessionStartTs, framesSupport: sessionResponse.framesSupport ?? false)
                 ScreenshotManager.shared.cycleBuffer()
             }
-            self.analytics.trackerStarted(holding: true)
+            // triggerRecording() may already have run and cleared bufferingMode
+            self.analytics.trackerStarted(holding: self.bufferingMode)
             self.sessionStartFinished(started: true)
         }
     }
