@@ -11,7 +11,7 @@ open class Openreplay: NSObject {
     @objc public static let shared = Openreplay()
     public let userDefaults = UserDefaults(suiteName: "io.asayer.AsayerSDK-defaults")
     public var projectKey: String?
-    public var pkgVersion = "1.0.26"
+    public var pkgVersion = "1.0.27"
     private var sessionData: ORSessionResponse?
     public var sessionStartTs: UInt64 = 0
     public var trackerState = CheckState.unchecked
@@ -26,6 +26,47 @@ open class Openreplay: NSObject {
         set { NetworkManager.shared.baseUrl = newValue }
     }
     public var options: OROptions = OROptions.defaults
+
+    /// Product analytics: events with super properties, and user profiles.
+    /// Same API as the web tracker's `tracker.analytics`.
+    @objc public let analytics = ORAnalytics()
+
+    // Session and logout state, read from the analytics queue and the network
+    // callbacks too; guarded by stateLock. From `analytics.reset()` until the
+    // new session starts (or the reset turns out not to end one), user IDs are
+    // held for the new session.
+    private let stateLock = NSLock()
+    /// Between a session start and stop().
+    private var sessionActive = false
+    /// Bumped by every session start, so a logout ends only the session it was made in.
+    private var sessionGeneration = 0
+    private var logoutGeneration = 0
+    /// reset() calls whose analytics side has not decided yet.
+    private var pendingResets = 0
+    /// Between a logout's stop() and its new session.
+    private var switchingSession = false
+    private var userIDAfterLogout: String?
+
+    /// A logout is moving recording to a new session; a 401 must not start another one.
+    var isSwitchingSession: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return switchingSession
+    }
+
+    public override init() {
+        super.init()
+        analytics.willReset = { [weak self] in self?.beginLogout() }
+        analytics.shouldSwitchSession = { [weak self] analyticsReady in
+            self?.decideLogout(analyticsReady: analyticsReady) ?? false
+        }
+        analytics.onReset = { [weak self] in
+            DispatchQueue.main.async { self?.newSessionAfterLogout() }
+        }
+        analytics.sendUserID = { [weak self] userID in
+            self?.sendUserIDMessage(userID)
+        }
+    }
 
     @objc open func start(projectKey: String, options: OROptions) {
         self.options = options
@@ -99,7 +140,10 @@ open class Openreplay: NSObject {
     @objc open func startSession(projectKey: String, options: OROptions) {
         self.projectKey = projectKey
         ORSessionRequest.create(doNotRecord: false) { sessionResponse in
-            guard let sessionResponse = sessionResponse else { return print("Openreplay: no response from /start request") }
+            guard let sessionResponse = sessionResponse else {
+                self.sessionStartFinished(started: false)
+                return print("Openreplay: no response from /start request")
+            }
             self.sessionStartTs = UInt64(Date().timeIntervalSince1970 * 1000)
             self.sessionData = sessionResponse
             let captureSettings = getCaptureSettings(fps: sessionResponse.fps, quality: sessionResponse.quality)
@@ -111,6 +155,8 @@ open class Openreplay: NSObject {
             if options.screen {
                 ScreenshotManager.shared.start(startTs: self.sessionStartTs, framesSupport: sessionResponse.framesSupport ?? false)
             }
+            self.analytics.trackerStarted(holding: false)
+            self.sessionStartFinished(started: true)
         }
     }
 
@@ -118,8 +164,12 @@ open class Openreplay: NSObject {
         self.options = options
         self.projectKey = projectKey
         self.bufferingMode = true
+        analytics.hold()
         ORSessionRequest.create(doNotRecord: true) { sessionResponse in
-            guard let sessionResponse = sessionResponse else { return print("Openreplay: no response from /start request") }
+            guard let sessionResponse = sessionResponse else {
+                self.sessionStartFinished(started: false)
+                return print("Openreplay: no response from /start request")
+            }
             self.sessionStartTs = UInt64(Date().timeIntervalSince1970 * 1000)
             self.sessionData = sessionResponse
             ConditionsManager.shared.getConditions(projectId: sessionResponse.projectID, token: sessionResponse.token)
@@ -133,6 +183,9 @@ open class Openreplay: NSObject {
                 ScreenshotManager.shared.start(startTs: self.sessionStartTs, framesSupport: sessionResponse.framesSupport ?? false)
                 ScreenshotManager.shared.cycleBuffer()
             }
+            // triggerRecording() may already have run and cleared bufferingMode
+            self.analytics.trackerStarted(holding: self.bufferingMode)
+            self.sessionStartFinished(started: true)
         }
     }
     
@@ -147,6 +200,7 @@ open class Openreplay: NSObject {
             ScreenshotManager.shared.syncBuffers()
             
             MessageCollector.shared.start()
+            self.analytics.release()
         }
     }
     
@@ -157,7 +211,11 @@ open class Openreplay: NSObject {
         // Nothing is monitoring the path anymore, so leave uploads unblocked for
         // any explicit call after stop() (e.g. sendLateMessage on next start).
         uploadsAllowed = true
+        stateLock.lock()
+        sessionActive = false
+        stateLock.unlock()
 
+        analytics.trackerStopped()
         MessageCollector.shared.stop()
         ScreenshotManager.shared.stop()
         Crashs.shared.stop()
@@ -200,9 +258,94 @@ open class Openreplay: NSObject {
         MessageCollector.shared.sendMessage(message)
     }
 
+    /// Sets the session's user ID and identifies the analytics user.
+    ///
+    /// `/` is replaced with `_`, as in the web tracker, so the session and the
+    /// analytics profile get the same id.
     @objc open func setUserID(_ userID: String) {
-        let message = ORMobileUserID(iD: userID)
-        MessageCollector.shared.sendMessage(message)
+        let id = safeUserID(userID)
+        sendUserIDMessage(id)
+        analytics.identifyFromTracker(id)
+    }
+
+    private func sendUserIDMessage(_ userID: String) {
+        stateLock.lock()
+        if pendingResets > 0 || switchingSession {
+            userIDAfterLogout = userID
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
+        MessageCollector.shared.sendMessage(ORMobileUserID(iD: userID))
+    }
+
+    // `analytics.reset()` is a logout, and the backend attributes events to the
+    // session's user. What was queued so far goes out with this session; the
+    // rest of the run is recorded as a new, anonymous one.
+
+    /// Synchronous with reset(), so a user ID set right after it waits.
+    private func beginLogout() {
+        stateLock.lock()
+        if pendingResets == 0 && !switchingSession { logoutGeneration = sessionGeneration }
+        pendingResets += 1
+        stateLock.unlock()
+    }
+
+    /// On the analytics queue, before the cut is sent. `analyticsReady` is
+    /// false when analytics is not sending (stopped, or a cold start).
+    private func decideLogout(analyticsReady: Bool) -> Bool {
+        stateLock.lock()
+        pendingResets -= 1
+        let switching = analyticsReady && sessionActive && !bufferingMode && projectKey != nil
+            && !switchingSession && logoutGeneration == sessionGeneration
+        if switching { switchingSession = true }
+        let userID = takeUserIDAfterLogout()
+        stateLock.unlock()
+        if let userID = userID { MessageCollector.shared.sendMessage(ORMobileUserID(iD: userID)) }
+        return switching
+    }
+
+    /// On main, once the cut has been sent.
+    private func newSessionAfterLogout() {
+        stateLock.lock()
+        let key = projectKey
+        // The app stopped or restarted the tracker meanwhile: this user's session is over.
+        let sameSession = sessionActive && logoutGeneration == sessionGeneration && key != nil
+        if !sameSession { switchingSession = false }
+        let userID = takeUserIDAfterLogout()
+        stateLock.unlock()
+        guard sameSession, let projectKey = key else {
+            analytics.release()
+            if let userID = userID { MessageCollector.shared.sendMessage(ORMobileUserID(iD: userID)) }
+            return
+        }
+        // Restart the way the app started: start() waits for a usable network.
+        let throughMonitor = pathMonitor != nil
+        stop()
+        if throughMonitor {
+            start(projectKey: projectKey, options: options)
+        } else {
+            startSession(projectKey: projectKey, options: options)
+        }
+    }
+
+    private func sessionStartFinished(started: Bool) {
+        stateLock.lock()
+        if started {
+            sessionActive = true
+            sessionGeneration += 1
+        }
+        switchingSession = false
+        let userID = takeUserIDAfterLogout()
+        stateLock.unlock()
+        if let userID = userID { MessageCollector.shared.sendMessage(ORMobileUserID(iD: userID)) }
+    }
+
+    /// Under stateLock: the held user ID, once no logout is in progress.
+    private func takeUserIDAfterLogout() -> String? {
+        guard pendingResets == 0 && !switchingSession else { return nil }
+        defer { userIDAfterLogout = nil }
+        return userIDAfterLogout
     }
 
     @objc open func userAnonymousID(_ userID: String) {
