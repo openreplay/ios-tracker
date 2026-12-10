@@ -11,7 +11,7 @@ open class Openreplay: NSObject {
     @objc public static let shared = Openreplay()
     public let userDefaults = UserDefaults(suiteName: "io.asayer.AsayerSDK-defaults")
     public var projectKey: String?
-    public var pkgVersion = "1.0.27"
+    public var pkgVersion = "1.0.28"
     private var sessionData: ORSessionResponse?
     public var sessionStartTs: UInt64 = 0
     public var trackerState = CheckState.unchecked
@@ -46,6 +46,11 @@ open class Openreplay: NSObject {
     /// Between a logout's stop() and its new session.
     private var switchingSession = false
     private var userIDAfterLogout: String?
+    /// What a session that would start in the background does on the next
+    /// foreground. stop() drops it.
+    private var onForeground: (() -> Void)?
+    /// Read on main.
+    var isInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
 
     /// A logout is moving recording to a new session; a 401 must not start another one.
     var isSwitchingSession: Bool {
@@ -65,6 +70,11 @@ open class Openreplay: NSObject {
         }
         analytics.sendUserID = { [weak self] userID in
             self?.sendUserIDMessage(userID)
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.runForegroundWork()
         }
     }
 
@@ -138,25 +148,34 @@ open class Openreplay: NSObject {
     }
     
     @objc open func startSession(projectKey: String, options: OROptions) {
+        // The session analytics.reset() starts and the resume after background read them.
+        self.options = options
         self.projectKey = projectKey
         ORSessionRequest.create(doNotRecord: false) { sessionResponse in
             guard let sessionResponse = sessionResponse else {
                 self.sessionStartFinished(started: false)
                 return print("Openreplay: no response from /start request")
             }
-            self.sessionStartTs = UInt64(Date().timeIntervalSince1970 * 1000)
+            let startTs = UInt64(Date().timeIntervalSince1970 * 1000)
+            self.sessionStartTs = startTs
             self.sessionData = sessionResponse
             let captureSettings = getCaptureSettings(fps: sessionResponse.fps, quality: sessionResponse.quality)
             ScreenshotManager.shared.setSettings(settings: captureSettings)
-            
-            MessageCollector.shared.start()
-            self.startListeners(options: options)
-
-            if options.screen {
-                ScreenshotManager.shared.start(startTs: self.sessionStartTs, framesSupport: sessionResponse.framesSupport ?? false)
-            }
             self.analytics.trackerStarted(holding: false)
-            self.sessionStartFinished(started: true)
+            let generation = self.sessionStartFinished(started: true)
+
+            // The app may have gone to the background while /start was in flight,
+            // before anything was listening for it.
+            DispatchQueue.main.async {
+                self.whenInForeground { [weak self] in
+                    guard let self = self, self.isCurrentSession(generation) else { return }
+                    MessageCollector.shared.start()
+                    self.startListeners(options: options)
+                    if options.screen {
+                        ScreenshotManager.shared.start(startTs: startTs, framesSupport: sessionResponse.framesSupport ?? false)
+                    }
+                }
+            }
         }
     }
 
@@ -213,6 +232,7 @@ open class Openreplay: NSObject {
         uploadsAllowed = true
         stateLock.lock()
         sessionActive = false
+        onForeground = nil
         stateLock.unlock()
 
         analytics.trackerStopped()
@@ -321,24 +341,54 @@ open class Openreplay: NSObject {
         }
         // Restart the way the app started: start() waits for a usable network.
         let throughMonitor = pathMonitor != nil
+        let options = self.options
         stop()
-        if throughMonitor {
-            start(projectKey: projectKey, options: options)
-        } else {
-            startSession(projectKey: projectKey, options: options)
+        // In the background, the session it replaces was paused; the new one starts on foreground.
+        whenInForeground { [weak self] in
+            guard let self = self else { return }
+            if throughMonitor {
+                self.start(projectKey: projectKey, options: options)
+            } else {
+                self.startSession(projectKey: projectKey, options: options)
+            }
         }
     }
 
-    private func sessionStartFinished(started: Bool) {
+    /// On main: runs `work` now, or on the next foreground if the app is in the background.
+    func whenInForeground(_ work: @escaping () -> Void) {
+        guard isInBackground() else { return work() }
+        stateLock.lock()
+        onForeground = work
+        stateLock.unlock()
+    }
+
+    private func runForegroundWork() {
+        stateLock.lock()
+        let work = onForeground
+        onForeground = nil
+        stateLock.unlock()
+        work?()
+    }
+
+    private func isCurrentSession(_ generation: Int) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionActive && sessionGeneration == generation
+    }
+
+    @discardableResult
+    private func sessionStartFinished(started: Bool) -> Int {
         stateLock.lock()
         if started {
             sessionActive = true
             sessionGeneration += 1
         }
         switchingSession = false
+        let generation = sessionGeneration
         let userID = takeUserIDAfterLogout()
         stateLock.unlock()
         if let userID = userID { MessageCollector.shared.sendMessage(ORMobileUserID(iD: userID)) }
+        return generation
     }
 
     /// Under stateLock: the held user ID, once no logout is in progress.

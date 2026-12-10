@@ -11,14 +11,14 @@ Please make sure to use latest version. (check in tags)
 ### Cocoapods
 
 ```ruby
-  pod 'OpenReplay', '~> 1.0.27'
+  pod 'OpenReplay', '~> 1.0.28'
 ```
 
 ### Swift Package Manager
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/openreplay/ios-tracker.git", from: "1.0.27"),
+    .package(url: "https://github.com/openreplay/ios-tracker.git", from: "1.0.28"),
 ]
 ```
 
@@ -155,6 +155,8 @@ analytics.reset() // on logout
 `reset()` ends the running session, because the backend attributes events to
 the session's user: what was recorded until then goes out with it, and the
 rest of the run is recorded as a new, anonymous session with a new device id.
+Called while the app is in the background, the new session starts when the
+app returns to the foreground.
 Profiles are deleted from the dashboard; the SDK cannot delete them.
 
 `email`, `name`, `first_name`, `last_name`, `phone` and `avatar` fill the

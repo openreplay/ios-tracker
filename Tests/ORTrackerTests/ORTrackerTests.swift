@@ -363,6 +363,55 @@ final class LogsListenerLifecycleTests: XCTestCase {
     }
 }
 
+// MARK: - Sessions that would start in the background
+
+final class ForegroundStartTests: XCTestCase {
+    private func enterForeground() {
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        let settled = expectation(description: "main queue settled")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+    }
+
+    func testStartSessionKeepsItsOptions() {
+        // The session analytics.reset() starts and the resume after background read them.
+        let tracker = Openreplay()
+        tracker.startSession(projectKey: "key", options: OROptions(screen: false, wifiOnly: false))
+        XCTAssertFalse(tracker.options.screen)
+        XCTAssertFalse(tracker.options.wifiOnly)
+    }
+
+    func testRunsRightAwayInTheForeground() {
+        let tracker = Openreplay()
+        tracker.isInBackground = { false }
+        var runs = 0
+        tracker.whenInForeground { runs += 1 }
+        XCTAssertEqual(runs, 1)
+    }
+
+    func testWaitsForTheForegroundInTheBackground() {
+        let tracker = Openreplay()
+        tracker.isInBackground = { true }
+        var runs = 0
+        tracker.whenInForeground { runs += 1 }
+        XCTAssertEqual(runs, 0)
+        enterForeground()
+        XCTAssertEqual(runs, 1)
+        enterForeground()
+        XCTAssertEqual(runs, 1, "runs once")
+    }
+
+    func testStopDropsWhatWaitsForTheForeground() {
+        let tracker = Openreplay()
+        tracker.isInBackground = { true }
+        var runs = 0
+        tracker.whenInForeground { runs += 1 }
+        tracker.stop()
+        enterForeground()
+        XCTAssertEqual(runs, 0)
+    }
+}
+
 // MARK: - Custom URLSession / SSL challenge forwarding
 
 private final class ChallengeSender: NSObject, URLAuthenticationChallengeSender {
