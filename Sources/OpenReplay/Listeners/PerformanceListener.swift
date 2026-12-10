@@ -157,6 +157,8 @@ open class PerformanceListener: NSObject {
             NotificationCenter.default.removeObserver(self, name: UIApplication.willEnterForegroundNotification, object: nil)
             lifecycleObserversRegistered = false
         }
+        // A session that starts on the next foreground must not be resumed as if it had been paused.
+        if disableLifecycle { wasPaused = false }
     }
 
     @objc func notified(_ notification: Notification) {
