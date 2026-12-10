@@ -2,25 +2,33 @@
 
 Setting up tracker
 
-[Cocoapods home page](https://cocoapods.org/pods/OpenReplay)
+## Installation
 
-## installation
+Releases are git tags; use the latest one.
 
-Please make sure to use latest version. (check in tags)
+### Swift Package Manager (recommended)
 
-### Cocoapods
-
-```ruby
-  pod 'OpenReplay', '~> 1.0.28'
-```
-
-### Swift Package Manager
+In Xcode, File → Add Package Dependencies, then enter `https://github.com/openreplay/ios-tracker.git`. Or in `Package.swift`:
 
 ```swift
 dependencies: [
     .package(url: "https://github.com/openreplay/ios-tracker.git", from: "1.0.28"),
 ]
 ```
+
+Add the `OpenReplay` product to your target, then `import OpenReplay`.
+
+### CocoaPods
+
+New versions are no longer published to CocoaPods trunk; the last one there is 1.0.26, which has no product analytics. For a newer version, install the pod from its git tag:
+
+```ruby
+pod 'Openreplay', :git => 'https://github.com/openreplay/ios-tracker.git', :tag => '1.0.28'
+```
+
+With CocoaPods the module is `Openreplay`, so use `import Openreplay` instead of `import OpenReplay` in the examples below.
+
+## Usage
 
 ```swift
 // AppDelegate.swift
@@ -32,8 +40,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
 
-        OpenReplay.shared.serverURL = "https://your.instance.com/ingest"
-        OpenReplay.shared.start(projectKey: "projectkey", options: .defaults)
+        Openreplay.shared.serverURL = "https://your.instance.com/ingest"
+        Openreplay.shared.start(projectKey: "projectkey", options: .defaults)
 
         // ...
         return true
@@ -64,7 +72,7 @@ options.urlSessionDelegate = mySSLDelegate   // forwards auth challenges
 // or hand over the session entirely (wins over urlSessionDelegate):
 options.urlSession = myCustomSession
 
-OpenReplay.shared.start(projectKey: "projectkey", options: options)
+Openreplay.shared.start(projectKey: "projectkey", options: options)
 ```
 
 The delegate is retained, so pass an object that outlives the recording. It may
@@ -102,7 +110,7 @@ Text("Very important sensitive text")
     .sensitive()
 
 // UIKit
-OpenReplay.shared.addIgnoredView(view)
+Openreplay.shared.addIgnoredView(view)
 ```
 
 Adding tracked inputs
